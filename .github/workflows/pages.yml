@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths: [index.html, .github/workflows/pages.yml]
   schedule:
+    # 2027-01-08 00:00 JST, with retries (UTC)
+    - cron: '0,10,30 15 7 1 *'
     - cron: '3,13,23,33,43,53 * 24-31 12 *'
     - cron: '3,13,23,33,43,53 * 1-7 1 *'
 permissions:
@@ -22,23 +24,36 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - name: Limit automatic publishing to this winter
+      - name: Determine publication window
         id: period
         run: |
-          today=$(TZ=Asia/Tokyo date +%Y%m%d)
-          if [[ "$GITHUB_EVENT_NAME" != "schedule" || ( "$today" -ge 20261225 && "$today" -le 20270107 ) ]]; then echo 'active=true' >> "$GITHUB_OUTPUT"; fi
-      - if: steps.period.outputs.active == 'true'
+          now=$(TZ=Asia/Tokyo date +%Y%m%d%H%M)
+          if [[ "$now" -ge 202701080000 ]]; then
+            echo 'state=closed' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" != "schedule" || "$now" -ge 202612250000 ]]; then
+            echo 'state=open' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.period.outputs.state == 'open'
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: steps.period.outputs.active == 'true'
-        name: Prepare public totals
+      - if: steps.period.outputs.state != ''
+        name: Prepare an unlisted site or remove all published content
         run: |
           mkdir public
-          cp index.html public/
+          echo '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="robots" content="noindex,nofollow,noarchive,nosnippet"><title>404</title><p>このページは公開されていません。</p></html>' > public/404.html
+      - if: steps.period.outputs.state == 'open'
+        name: Build class dashboard
+        env:
+          ROUTE: ${{ vars.WINTER_PATH }}
+        run: |
+          [[ "$ROUTE" =~ ^[0-9a-f]{32}$ ]]
+          echo "::add-mask::$ROUTE"
+          mkdir "public/$ROUTE"
+          sed 's|<meta charset=utf-8>|<meta charset=utf-8><meta name="robots" content="noindex,nofollow,noarchive,nosnippet"><meta name="referrer" content="no-referrer">|' index.html > "public/$ROUTE/index.html"
           curl --fail --silent --show-error --location --retry 2 --max-time 35 'https://script.google.com/macros/s/AKfycbyTawK3lKDsWveP7rgoM4dFc0FvGGrdXjFoDbdB4421TCV90Qaj6PgtCCjXqU6fe7-06A/exec?format=json' -o "$RUNNER_TEMP/class.json"
           python3 - "$RUNNER_TEMP/class.json" <<'PY'
-          import json, sys, time
+          import json, sys, time, os
           with open(sys.argv[1]) as f:
               days = json.load(f)['days']
           assert len(days)==13
@@ -47,17 +62,20 @@ jobs:
               n,m=d['count'],d['minutes']
               assert type(n)==type(m)==int and 0<=n<=34 and 0<=m<=1439*n
               clean.append(dict(count=n,minutes=m))
-          with open('public/daily.json','w') as f:
+          with open('public/'+os.environ['ROUTE']+'/daily.json','w') as f:
               json.dump(dict(days=clean,updated=int(time.time())),f)
           PY
-      - if: steps.period.outputs.active == 'true'
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - if: steps.period.outputs.active == 'true'
+      - if: steps.period.outputs.state == 'open'
+        name: Prevent publishing late runs
+        run: |
+          if [[ "$(TZ=Asia/Tokyo date +%Y%m%d%H%M)" -ge 202701080000 ]]; then
+            find public -mindepth 2 -type f -delete
+          fi
+      - if: steps.period.outputs.state != ''
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
-      - if: steps.period.outputs.active == 'true'
+          retention-days: 1
+      - if: steps.period.outputs.state != ''
         id: deploy
         uses: actions/deploy-pages@v4
