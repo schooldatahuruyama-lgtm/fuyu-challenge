@@ -1,0 +1,63 @@
+name: Winter dashboard
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [index.html, .github/workflows/pages.yml]
+  schedule:
+    - cron: '3,13,23,33,43,53 * 24-31 12 *'
+    - cron: '3,13,23,33,43,53 * 1-7 1 *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: winter-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Limit automatic publishing to this winter
+        id: period
+        run: |
+          today=$(TZ=Asia/Tokyo date +%Y%m%d)
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" || ( "$today" -ge 20261225 && "$today" -le 20270107 ) ]]; then echo 'active=true' >> "$GITHUB_OUTPUT"; fi
+      - if: steps.period.outputs.active == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: steps.period.outputs.active == 'true'
+        name: Prepare public totals
+        run: |
+          mkdir public
+          cp index.html public/
+          curl --fail --silent --show-error --location --retry 2 --max-time 35 'https://script.google.com/macros/s/AKfycbyTawK3lKDsWveP7rgoM4dFc0FvGGrdXjFoDbdB4421TCV90Qaj6PgtCCjXqU6fe7-06A/exec?format=json' -o "$RUNNER_TEMP/class.json"
+          python3 - "$RUNNER_TEMP/class.json" <<'PY'
+          import json, sys, time
+          with open(sys.argv[1]) as f:
+              days = json.load(f)['days']
+          assert len(days)==13
+          clean=[]
+          for d in days:
+              n,m=d['count'],d['minutes']
+              assert type(n)==type(m)==int and 0<=n<=34 and 0<=m<=1439*n
+              clean.append(dict(count=n,minutes=m))
+          with open('public/daily.json','w') as f:
+              json.dump(dict(days=clean,updated=int(time.time())),f)
+          PY
+      - if: steps.period.outputs.active == 'true'
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - if: steps.period.outputs.active == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - if: steps.period.outputs.active == 'true'
+        id: deploy
+        uses: actions/deploy-pages@v4
